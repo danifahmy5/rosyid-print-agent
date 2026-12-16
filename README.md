@@ -19,8 +19,8 @@ Sebuah Windows Local Print Agent yang siap digunakan untuk produksi (production-
 ### Persyaratan
 
 - Windows 10/11
-- Node.js 18+ (untuk pengembangan
-- Unduh [Node.js LTS](https://drive.google.com/drive/folders/1V1wQapzgyvzD8mb9BSFqHWryy3SSWoSe) untuk menjalankan proyek ini.
+- Node.js 18.20 (untuk pengembangan
+- Unduh [Node.js LTS](https://drive.google.com/drive/folders/1V1wQapzgyvzD8mb9BSFqHWryy3SSWoSe](https://drive.google.com/drive/folders/17wISp_HiS03ttxcypJz1OULLy7YS8G-7?usp=sharing) untuk menjalankan proyek ini.
 
 ### Instalasi dari Sumber (Source Code)
 
