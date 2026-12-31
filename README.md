@@ -68,6 +68,29 @@ npm run uninstall-service
 * **GUI Services:**
   Buka `services.msc` dari menu Run (`Win + R`), cari **RosyidPOS Print Agent**, lalu pilih **Restart**.
 
+### Instalasi Bersih (Clean Reinstall)
+
+Jika ingin menghapus instalasi lama secara menyeluruh dan memasang ulang dari awal:
+
+1. **(Opsional) Catat mapping printer lama** dari file `data/config.json` (bagian `printers.mappings` dan `security.api_key` jika digunakan).
+2. **Uninstall layanan lama** — buka PowerShell/CMD sebagai **Administrator** di dalam folder repo lama, lalu jalankan:
+   ```bash
+   npm run uninstall-service
+   ```
+3. **Hapus folder repo lama** (`rosyid-print-agent`) melalui File Explorer atau terminal. Jika sebelumnya pernah memasang versi `.exe`, hapus juga folder `C:\ProgramData\RosyidPOS`.
+4. **Restart komputer Windows** agar layanan Print Spooler, proses `SumatraPDF`, dan registry layanan lama benar-benar bersih.
+5. **Clone dan instal ulang** — setelah Windows menyala kembali, buka PowerShell/CMD sebagai **Administrator** lalu jalankan:
+   ```bash
+   git clone <repo>
+   cd rosyid-print-agent
+   npm install
+   npm run install-service
+   ```
+6. **Verifikasi & atur ulang printer:**
+   - Cek status agent di `http://127.0.0.1:7331/health` (pastikan `"status": "ok"`).
+   - Buka dasbor `http://127.0.0.1:7331/dashboard` dan atur ulang mapping printer (`e_tiket`, `antrian`, `resep_penjualan`, `cetak_resep`).
+   - Pastikan layanan **RosyidPOS Print Agent** di `services.msc` berstatus **Running** dan **Automatic**.
+
 ### Build Executable Windows
 
 ```bash
