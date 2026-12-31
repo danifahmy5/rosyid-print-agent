@@ -22,6 +22,65 @@ class LoggingService {
       fs.mkdirSync(this.logsPath, { recursive: true });
     }
 
+    const level = this.configManager?.get('logging.level', 'info') || 'info';
+    const maxFiles = this.configManager?.get('logging.max_files', '14d') || '14d';
+    const maxSize = this.configManager?.get('logging.max_size', '20m') || '20m';
+
+    this.logFormat = winston.format.combine(
+      winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
+      winston.format.errors({ stack: true }),
+      winston.format.printf(({ timestamp, level, message, loggerName, ...meta }) => {
+        const tag = loggerName || 'main';
+        const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : '';
+        return `[${timestamp}] [${tag}] ${level.toUpperCase()}: ${message}${metaStr}`;
+      })
+    );
+
+    // Shared transports so all named loggers reuse the same file handles
+    this.sharedTransports = [
+      new winston.transports.Console({
+        format: winston.format.combine(
+          winston.format.colorize(),
+          this.logFormat
+        )
+      }),
+      new DailyRotateFile({
+        filename: path.join(this.logsPath, 'combined-%DATE%.log'),
+        datePattern: 'YYYY-MM-DD',
+        maxFiles: maxFiles,
+        maxSize: maxSize,
+        format: this.logFormat
+      }),
+      new DailyRotateFile({
+        filename: path.join(this.logsPath, 'error-%DATE%.log'),
+        datePattern: 'YYYY-MM-DD',
+        maxFiles: maxFiles,
+        maxSize: maxSize,
+        level: 'error',
+        format: this.logFormat
+      })
+    ];
+
+    this.printJobsTransport = new DailyRotateFile({
+      filename: path.join(this.logsPath, 'print-jobs-%DATE%.log'),
+      datePattern: 'YYYY-MM-DD',
+      maxFiles: maxFiles,
+      maxSize: maxSize,
+      format: this.logFormat
+    });
+
+    this.baseLogger = winston.createLogger({
+      level: level,
+      format: this.logFormat,
+      transports: this.sharedTransports
+    });
+
+    this.queueLogger = winston.createLogger({
+      level: level,
+      format: this.logFormat,
+      transports: [...this.sharedTransports, this.printJobsTransport]
+    });
+
     // Create default logger
     this.createLogger('main');
   }
@@ -35,66 +94,8 @@ class LoggingService {
       return this.loggers.get(name);
     }
 
-    const level = this.configManager?.get('logging.level', 'info') || 'info';
-    const maxFiles = this.configManager?.get('logging.max_files', '14d') || '14d';
-    const maxSize = this.configManager?.get('logging.max_size', '20m') || '20m';
-
-    const logFormat = winston.format.combine(
-      winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-      winston.format.errors({ stack: true }),
-      winston.format.printf(({ timestamp, level, message, ...meta }) => {
-        const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : '';
-        return `[${timestamp}] [${name}] ${level.toUpperCase()}: ${message}${metaStr}`;
-      })
-    );
-
-    const transports = [
-      // Console (always)
-      new winston.transports.Console({
-        format: winston.format.combine(
-          winston.format.colorize(),
-          logFormat
-        )
-      }),
-
-      // Combined log file
-      new DailyRotateFile({
-        filename: path.join(this.logsPath, 'combined-%DATE%.log'),
-        datePattern: 'YYYY-MM-DD',
-        maxFiles: maxFiles,
-        maxSize: maxSize,
-        format: logFormat
-      }),
-
-      // Error log file
-      new DailyRotateFile({
-        filename: path.join(this.logsPath, 'error-%DATE%.log'),
-        datePattern: 'YYYY-MM-DD',
-        maxFiles: maxFiles,
-        maxSize: maxSize,
-        level: 'error',
-        format: logFormat
-      })
-    ];
-
-    // Print job specific log (only for queue logger)
-    if (name === 'queue') {
-      transports.push(
-        new DailyRotateFile({
-          filename: path.join(this.logsPath, 'print-jobs-%DATE%.log'),
-          datePattern: 'YYYY-MM-DD',
-          maxFiles: maxFiles,
-          maxSize: maxSize,
-          format: logFormat
-        })
-      );
-    }
-
-    const logger = winston.createLogger({
-      level: level,
-      format: logFormat,
-      transports: transports
-    });
+    const parent = name === 'queue' ? this.queueLogger : this.baseLogger;
+    const logger = parent.child({ loggerName: name });
 
     this.loggers.set(name, logger);
     return logger;

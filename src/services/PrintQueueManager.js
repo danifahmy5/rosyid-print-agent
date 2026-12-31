@@ -5,6 +5,9 @@
  * Implements idempotency checking and priority ordering.
  */
 
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
 const { v4: uuidv4 } = require('uuid');
 
 class PrintQueueManager {
@@ -28,6 +31,9 @@ class PrintQueueManager {
       WHERE status = 'processing'
     `).run();
 
+    // Clean up any orphaned temp print files from previous runs
+    this.cleanupTempFiles();
+
     this.logger.info('Print queue initialized');
   }
 
@@ -40,6 +46,9 @@ class PrintQueueManager {
     this.processInterval = setInterval(() => {
       this.processNextJob();
     }, 1000);
+
+    // Kick off immediately in case pending jobs exist
+    setImmediate(() => this.processNextJob());
 
     this.logger.info('Queue processing started');
   }
@@ -122,6 +131,11 @@ class PrintQueueManager {
 
     this.logger.info('Job queued', { jobId, target: job.target, position });
 
+    // Trigger immediate processing instead of waiting for the 1s poll interval
+    if (!job.delay_ms && !this.processing) {
+      setImmediate(() => this.processNextJob());
+    }
+
     return {
       success: true,
       duplicate: false,
@@ -186,10 +200,11 @@ class PrintQueueManager {
     if (this.processing) return;
 
     // Get next pending job (priority DESC, created_at ASC)
+    // Use datetime(scheduled_at) so ISO-8601 strings compare properly with SQLite datetime('now')
     const job = this.db.prepare(`
       SELECT * FROM print_jobs 
       WHERE status = 'pending' 
-        AND (scheduled_at IS NULL OR scheduled_at <= datetime('now'))
+        AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))
       ORDER BY priority DESC, created_at ASC 
       LIMIT 1
     `).get();
@@ -197,6 +212,7 @@ class PrintQueueManager {
     if (!job) return;
 
     this.processing = true;
+    const jobStartTime = Date.now();
 
     try {
       // Mark as processing
@@ -205,14 +221,11 @@ class PrintQueueManager {
         WHERE id = ?
       `).run(job.id);
 
-       // Resolve printer
+      // Resolve printer
       const physicalPrinter = this.printerService.resolveLogicalName(job.target);
 
       if (job.type === 'pdf') {
-        const fs = require('fs');
-        const path = require('path');
-        const os = require('os');
-        const tempPdf = path.join(os.tmpdir(), `print_${Date.now()}.pdf`);
+        const tempPdf = path.join(os.tmpdir(), `print_${job.id}.pdf`);
         
         // Write the base64 content to temporary PDF file
         const pdfBuffer = Buffer.from(job.content, 'base64');
@@ -221,11 +234,7 @@ class PrintQueueManager {
         try {
           await this.printerService.printPdf(physicalPrinter, tempPdf);
         } finally {
-          try {
-            fs.unlinkSync(tempPdf);
-          } catch (e) {
-            // Ignore cleanup errors
-          }
+          this.safeRemoveFile(tempPdf);
         }
       } else {
         // Prepare content for raw/text/escpos
@@ -238,9 +247,10 @@ class PrintQueueManager {
         await this.printerService.printRaw(physicalPrinter, content);
       }
 
-      // Mark completed
+      // Mark completed and clear heavy payload content to keep SQLite small and fast
       this.db.prepare(`
-        UPDATE print_jobs SET status = 'completed', completed_at = datetime('now')
+        UPDATE print_jobs 
+        SET status = 'completed', completed_at = datetime('now'), content = ''
         WHERE id = ?
       `).run(job.id);
 
@@ -251,12 +261,76 @@ class PrintQueueManager {
         `).run(job.idempotency_key);
       }
 
-      this.logger.info('Job completed', { jobId: job.id, target: job.target });
+      this.logger.info('Job completed', {
+        jobId: job.id,
+        target: job.target,
+        type: job.type,
+        duration: Date.now() - jobStartTime
+      });
 
     } catch (error) {
       this.handleJobError(job, error);
     } finally {
       this.processing = false;
+      // Immediately check if another job is waiting instead of waiting for the 1s poll interval
+      if (this.processInterval) {
+        setImmediate(() => this.processNextJob());
+      }
+    }
+  }
+
+  /**
+   * Safely remove a temporary file, retrying once after a short delay if locked on Windows
+   */
+  safeRemoveFile(filePath) {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (e) {
+      // On Windows, SumatraPDF or antivirus may briefly hold a lock after exit
+      setTimeout(() => {
+        try {
+          if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+          }
+        } catch (retryErr) {
+          // Will be swept up by periodic cleanupTempFiles()
+        }
+      }, 3000);
+    }
+  }
+
+  /**
+   * Clean up orphaned temp print files older than 5 minutes
+   */
+  cleanupTempFiles() {
+    try {
+      const tmpDir = os.tmpdir();
+      const cutoff = Date.now() - 5 * 60 * 1000;
+      const files = fs.readdirSync(tmpDir);
+
+      let removed = 0;
+      for (const file of files) {
+        if (/^print_.*\.(pdf|raw|ps1)$/i.test(file)) {
+          const fullPath = path.join(tmpDir, file);
+          try {
+            const stat = fs.statSync(fullPath);
+            if (stat.mtimeMs < cutoff) {
+              fs.unlinkSync(fullPath);
+              removed++;
+            }
+          } catch (e) {
+            // Ignore locked or already deleted files
+          }
+        }
+      }
+
+      if (removed > 0) {
+        this.logger.info(`Cleaned up ${removed} orphaned temp print files`);
+      }
+    } catch (error) {
+      this.logger.warn('Failed to clean up temp print files', { error: error.message });
     }
   }
 

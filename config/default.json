@@ -62,6 +62,7 @@
   },
   "monitoring": {
     "status_poll_interval_ms": 30000,
-    "printer_timeout_ms": 300000
+    "printer_detect_interval_ms": 600000,
+    "printer_timeout_ms": 30000
   }
 }

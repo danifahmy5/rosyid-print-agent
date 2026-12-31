@@ -15,6 +15,8 @@ class PrinterService {
     this.logger = logger;
     this.printers = new Map();
     this.printerStatus = new Map();
+    this.isDetecting = false;
+    this.pdfToPrinter = null;
   }
 
   /**
@@ -29,6 +31,11 @@ class PrinterService {
    * Detect available printers on Windows
    */
   async detectPrinters() {
+    if (this.isDetecting) {
+      return;
+    }
+
+    this.isDetecting = true;
     try {
       // Use Windows PowerShell to get printers
       let stdout;
@@ -69,37 +76,43 @@ class PrinterService {
           printerList = list;
         }
       } catch (e) {
-        this.logger.warn('Could not parse printer list, using empty list');
-        printerList = [];
+        this.logger.warn('Could not parse printer list, keeping existing list');
+        return;
+      }
+
+      const validPrinters = printerList.filter(p => p && p.Name);
+      if (validPrinters.length === 0 && this.printers.size > 0) {
+        this.logger.warn('Printer detection returned empty list, preserving previously detected printers');
+        return;
       }
 
       // Clear and rebuild printer map
       this.printers.clear();
       
-      for (const printer of printerList) {
-        if (printer && printer.Name) {
-          this.printers.set(printer.Name, {
-            name: printer.Name,
-            driver: printer.DriverName || 'Unknown',
-            port: printer.PortName || 'Unknown',
-            windowsStatus: printer.PrinterStatus || 'Unknown'
-          });
+      for (const printer of validPrinters) {
+        this.printers.set(printer.Name, {
+          name: printer.Name,
+          driver: printer.DriverName || 'Unknown',
+          port: printer.PortName || 'Unknown',
+          windowsStatus: printer.PrinterStatus || 'Unknown'
+        });
 
-          // Initialize heuristic status
-          if (!this.printerStatus.has(printer.Name)) {
-            this.printerStatus.set(printer.Name, {
-              status: 'unknown',
-              confidence: 'low',
-              lastSuccess: null,
-              lastError: null,
-              consecutiveFailures: 0
-            });
-          }
+        // Initialize heuristic status
+        if (!this.printerStatus.has(printer.Name)) {
+          this.printerStatus.set(printer.Name, {
+            status: 'unknown',
+            confidence: 'low',
+            lastSuccess: null,
+            lastError: null,
+            consecutiveFailures: 0
+          });
         }
       }
 
     } catch (error) {
       this.logger.error('Failed to detect printers', { error: error.message });
+    } finally {
+      this.isDetecting = false;
     }
   }
 
@@ -313,20 +326,22 @@ exit 0
    * @param {string} pdfPath - Path to PDF file
    */
   async printPdf(printerName, pdfPath) {
-    const pdfToPrinter = require('pdf-to-printer');
-    const { exec } = require('child_process');
-    const util = require('util');
-    const execPromise = util.promisify(exec);
+    const startTime = Date.now();
+    if (!this.pdfToPrinter) {
+      this.pdfToPrinter = require('pdf-to-printer');
+    }
 
     const timeoutMs = this.config.get('monitoring.printer_timeout_ms', 30000);
 
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
       timeoutId = setTimeout(async () => {
-        this.logger.warn(`PDF printing timed out after ${timeoutMs}ms. Attempting to kill SumatraPDF process...`);
+        this.logger.warn(`PDF printing timed out after ${timeoutMs}ms. Attempting to kill SumatraPDF process...`, {
+          printer: printerName
+        });
         try {
           // Kill the SumatraPDF process running under our service account
-          await execPromise('taskkill /F /IM SumatraPDF*');
+          await execPromise('taskkill /F /IM SumatraPDF*', { timeout: 5000 });
           this.logger.info('Killed hanging SumatraPDF process');
         } catch (killError) {
           this.logger.error('Failed to kill SumatraPDF process', { error: killError.message });
@@ -341,17 +356,26 @@ exit 0
       }
 
       await Promise.race([
-        pdfToPrinter.print(pdfPath, { printer: printerName }),
+        this.pdfToPrinter.print(pdfPath, { printer: printerName }),
         timeoutPromise
       ]);
 
-      clearTimeout(timeoutId);
       this.recordPrintResult(printerName, true);
+      this.logger.info('PDF print job completed', {
+        printer: printerName,
+        duration: Date.now() - startTime
+      });
       return { success: true, printer: printerName };
     } catch (error) {
-      clearTimeout(timeoutId);
       this.recordPrintResult(printerName, false, error.message);
+      this.logger.error('PDF print failed', {
+        printer: printerName,
+        error: error.message,
+        duration: Date.now() - startTime
+      });
       throw error;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

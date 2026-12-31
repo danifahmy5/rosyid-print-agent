@@ -14,7 +14,7 @@ const svc = new Service({
   description: 'Local print agent for RosyidPOS point of sale system',
   script: path.join(__dirname, '..', 'src', 'index.js'),
   nodeOptions: [
-    '--max-old-space-size=256'
+    '--max-old-space-size=512'
   ],
   workingDirectory: path.join(__dirname, '..')
 });

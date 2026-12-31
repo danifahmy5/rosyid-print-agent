@@ -121,6 +121,24 @@ class PrintAgentApp {
       // Start queue processor
       this.services.queue.startProcessing();
 
+      // Run initial database cleanup and schedule periodic maintenance (every 1 hour)
+      try {
+        this.services.database.runCleanup();
+      } catch (cleanupErr) {
+        this.logger.warn('Initial database cleanup failed', { error: cleanupErr.message });
+      }
+
+      this.maintenanceInterval = setInterval(() => {
+        try {
+          if (!this.services.queue.processing) {
+            this.services.database.runCleanup();
+            this.services.queue.cleanupTempFiles();
+          }
+        } catch (cleanupErr) {
+          this.logger.warn('Periodic maintenance failed', { error: cleanupErr.message });
+        }
+      }, 60 * 60 * 1000);
+
       // Setup graceful shutdown
       this.setupShutdownHandlers();
 
@@ -153,6 +171,12 @@ class PrintAgentApp {
         // Stop accepting new requests
         if (this.server) {
           this.server.close();
+        }
+
+        // Stop periodic maintenance
+        if (this.maintenanceInterval) {
+          clearInterval(this.maintenanceInterval);
+          this.maintenanceInterval = null;
         }
 
         // Stop queue processing

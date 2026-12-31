@@ -28,8 +28,9 @@ class DatabaseManager {
     // Open database
     this.db = new Database(this.dbPath);
     
-    // Enable WAL mode for better concurrency
+    // Enable WAL mode for better concurrency and faster writes
     this.db.pragma('journal_mode = WAL');
+    this.db.pragma('synchronous = NORMAL');
     
     // Run migrations
     this.runMigrations();
@@ -143,6 +144,13 @@ class DatabaseManager {
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
           );
         `
+      },
+      {
+        name: '007_add_performance_indexes',
+        sql: `
+          CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON print_jobs(created_at);
+          CREATE INDEX IF NOT EXISTS idx_jobs_queue_order ON print_jobs(status, priority DESC, created_at ASC);
+        `
       }
     ];
 
@@ -172,30 +180,55 @@ class DatabaseManager {
    */
   async close() {
     if (this.db) {
+      try {
+        this.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch (e) {
+        // Ignore checkpoint errors on shutdown
+      }
       this.db.close();
       this.db = null;
     }
   }
 
   /**
-   * Run cleanup tasks (idempotency keys, old logs, etc.)
+   * Run cleanup tasks (idempotency keys, old jobs, WAL checkpoint, etc.)
    */
   runCleanup() {
-    const now = new Date().toISOString();
+    if (!this.db) return;
 
     // Clean expired idempotency keys
-    this.db.prepare('DELETE FROM idempotency_keys WHERE expires_at < ?').run(now);
+    this.db.prepare(`
+      DELETE FROM idempotency_keys 
+      WHERE datetime(expires_at) < datetime('now')
+    `).run();
 
     // Clean old crash history (keep last 30 days)
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    this.db.prepare('DELETE FROM crash_history WHERE timestamp < ?').run(thirtyDaysAgo);
+    this.db.prepare(`
+      DELETE FROM crash_history 
+      WHERE datetime(timestamp) < datetime('now', '-30 days')
+    `).run();
 
-    // Clean old completed jobs (keep last 7 days)
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    // Clear heavy payload content from completed/cancelled/dead jobs
+    this.db.prepare(`
+      UPDATE print_jobs 
+      SET content = '' 
+      WHERE status IN ('completed', 'cancelled', 'dead') AND length(content) > 0
+    `).run();
+
+    // Clean old completed and cancelled jobs (keep last 7 days)
     this.db.prepare(`
       DELETE FROM print_jobs 
-      WHERE status = 'completed' AND completed_at < ?
-    `).run(sevenDaysAgo);
+      WHERE status IN ('completed', 'cancelled') 
+        AND datetime(COALESCE(completed_at, created_at)) < datetime('now', '-7 days')
+    `).run();
+
+    // Checkpoint WAL and optimize query planner to keep DB size & speed healthy
+    try {
+      this.db.pragma('wal_checkpoint(TRUNCATE)');
+      this.db.pragma('optimize');
+    } catch (e) {
+      // Ignore pragma errors if busy
+    }
   }
 }
 
